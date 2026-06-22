@@ -1147,19 +1147,22 @@ def _mla_rope_fwd_kv_split_kernel(
     kv_off = tl.arange(0, BLOCK_H)[:, None] * stride_kv_nheads
     mask = (pid_head * BLOCK_H + tl.arange(0, BLOCK_H))[:, None] < head_num
     k_in_off = kv_off + tl.arange(0, K_BLOCK)[None, :]
-    v_in_off = kv_off + k_dim + tl.arange(0, V_BLOCK)[None, :]
     k_mask = mask if K_BLOCK == k_dim else mask & (tl.arange(0, K_BLOCK)[None, :] < k_dim)
-    v_mask = mask if V_BLOCK == v_dim else mask & (tl.arange(0, V_BLOCK)[None, :] < v_dim)
     k = tl.load(KV_ptr + k_in_off, mask=k_mask)
-    v = tl.load(KV_ptr + v_in_off, mask=v_mask)
 
     K_ptr = O_KEY + pid_m * stride_k_seq + pid_head * BLOCK_H * stride_k_nheads
-    V_ptr = O_VALUE + pid_m * stride_v_seq + pid_head * BLOCK_H * stride_v_nheads
-
     k_out_off = tl.arange(0, BLOCK_H)[:, None] * stride_k_nheads + tl.arange(0, K_BLOCK)[None, :]
-    v_out_off = tl.arange(0, BLOCK_H)[:, None] * stride_v_nheads + tl.arange(0, V_BLOCK)[None, :]
     tl.store(K_ptr + k_out_off, k, mask=k_mask)
-    tl.store(V_ptr + v_out_off, v, mask=v_mask)
+
+    if v_dim > 0:
+        v_in_off = kv_off + k_dim + tl.arange(0, V_BLOCK)[None, :]
+        v_mask = mask if V_BLOCK == v_dim else mask & (tl.arange(0, V_BLOCK)[None, :] < v_dim)
+        v = tl.load(KV_ptr + v_in_off, mask=v_mask)
+        V_ptr = O_VALUE + pid_m * stride_v_seq + pid_head * BLOCK_H * stride_v_nheads
+        v_out_off = (
+            tl.arange(0, BLOCK_H)[:, None] * stride_v_nheads + tl.arange(0, V_BLOCK)[None, :]
+        )
+        tl.store(V_ptr + v_out_off, v, mask=v_mask)
 
     EMB = K_POS_EMB + pid_m * stride_emb_seq
     # x1 = t[..., 0::2], x2 = t[..., 1::2]
@@ -1271,22 +1274,24 @@ def _mla_rope_bwd_kv_split_kernel(
         dkv_off = tl.arange(0, BLOCK_H)[:, None] * stride_dkv_nheads
         mask = (pid_head * BLOCK_H + tl.arange(0, BLOCK_H))[:, None] < head_num
         dk_out_off = dkv_off + tl.arange(0, K_BLOCK)[None, :]
-        dv_out_off = dkv_off + k_dim + tl.arange(0, V_BLOCK)[None, :]
         k_mask = mask if K_BLOCK == k_dim else mask & (tl.arange(0, K_BLOCK)[None, :] < k_dim)
-        v_mask = mask if V_BLOCK == v_dim else mask & (tl.arange(0, V_BLOCK)[None, :] < v_dim)
 
         dK_ptr = dK + pid_m * stride_dk_seq + pid_head * BLOCK_H * stride_dk_nheads
-        dV_ptr = dV + pid_m * stride_dv_seq + pid_head * BLOCK_H * stride_dv_nheads
         dk_in_off = (
             tl.arange(0, BLOCK_H)[:, None] * stride_dk_nheads + tl.arange(0, K_BLOCK)[None, :]
         )
-        dv_in_off = (
-            tl.arange(0, BLOCK_H)[:, None] * stride_dv_nheads + tl.arange(0, V_BLOCK)[None, :]
-        )
         dk = tl.load(dK_ptr + dk_in_off, mask=k_mask)
-        dv = tl.load(dV_ptr + dv_in_off, mask=v_mask)
         tl.store(dKV_ptr + dk_out_off, dk, mask=k_mask)
-        tl.store(dKV_ptr + dv_out_off, dv, mask=v_mask)
+
+        if v_dim > 0:
+            dv_out_off = dkv_off + k_dim + tl.arange(0, V_BLOCK)[None, :]
+            v_mask = mask if V_BLOCK == v_dim else mask & (tl.arange(0, V_BLOCK)[None, :] < v_dim)
+            dV_ptr = dV + pid_m * stride_dv_seq + pid_head * BLOCK_H * stride_dv_nheads
+            dv_in_off = (
+                tl.arange(0, BLOCK_H)[:, None] * stride_dv_nheads + tl.arange(0, V_BLOCK)[None, :]
+            )
+            dv = tl.load(dV_ptr + dv_in_off, mask=v_mask)
+            tl.store(dKV_ptr + dv_out_off, dv, mask=v_mask)
 
     if pid_head == 0:
         rot_mask = None if ROT_BLOCK == emb_dim // 2 else tl.arange(0, ROT_BLOCK) < emb_dim // 2
