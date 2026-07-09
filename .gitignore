@@ -18,6 +18,7 @@ runs/
 /test_cases/
 **/dist/
 .mypy_cache/
+.idea
 
 
 # Git worktrees
