@@ -44,6 +44,7 @@ from megatron.core.dist_checkpointing.strategies.nvrx import has_nvrx_async_supp
 from megatron.core.dist_checkpointing.strategies.torch import (
     TorchDistLoadShardedStrategy,
     TorchDistSaveShardedStrategy,
+    ipc_staging_scope,
 )
 from megatron.core.msc_utils import MultiStorageClientFeature, maybe_msc
 from megatron.core.optimizer import DistributedOptimizer
@@ -1511,7 +1512,8 @@ def save_checkpoint(
         if on_saved is not None and async_save_request is not None:
             async_save_request.add_finalize_fn(on_saved)
         if async_save_request is not None:
-            schedule_async_save(async_save_request)
+            with ipc_staging_scope():
+                schedule_async_save(async_save_request)
         if logits_saver is not None:
             schedule_async_save(async_logits_request)
         print_rank_0(
