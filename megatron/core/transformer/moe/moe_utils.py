@@ -1154,13 +1154,9 @@ def topk_routing_with_score_function(
                 group_topk=group_topk,
             )
         else:
-            # Sorting top-k turned off during inference
-            return torch.topk(
-                scores,
-                k=topk,
-                dim=1,
-                sorted=torch.is_grad_enabled() or is_batch_invariant_mode_enabled(),
-            )
+            # Keep the top-k sorted: the scores feed a softmax, whose summation order --
+            # and therefore whose last ulp -- follows the order topk returns them in.
+            return torch.topk(scores, k=topk, dim=1)
 
     def compute_topk(scores, topk, num_groups=None, group_topk=None):
         # Default behavior if no replay is active
