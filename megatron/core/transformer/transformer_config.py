@@ -367,6 +367,10 @@ class TransformerConfig(ModelParallelConfig):
     """Soft clamp scale for the linear (up) half of a gated activation, decoupled from the gate
     scale in activation_func_tanh_clamp_scale. Requires activation_func_tanh_clamp_scale."""
 
+    activation_func_clamp_shared_expert: bool = True
+    """If False, skip activation_func_clamp_value inside SharedExpertMLP so only routed MoE
+    experts get the clamp."""
+
     num_moe_experts: Optional[int] = None
     """Number of experts to use for MoE layer. When set, it replaces MLP with MoE layer. Set to None
     for no MoE."""
@@ -472,7 +476,7 @@ class TransformerConfig(ModelParallelConfig):
     # attention variant
     ####################
     experimental_attention_variant: Optional[
-        Literal['gdn', 'gdn2', 'kda', 'gated_delta_net', 'dsa', 'dsv4_hybrid']
+        Literal['gdn', 'gdn2', 'kda', 'gated_delta_net', 'dsa', 'dsv4_hybrid', 'dsv4']
     ] = None
     """Type of experimental attention variant to use.
 
@@ -482,6 +486,7 @@ class TransformerConfig(ModelParallelConfig):
     Both gdn and gdn2 also select the layer built for the hybrid layer pattern symbol 'G'.
     ``gated_delta_net`` is a deprecated compatibility alias for ``gdn`` and is normalized in
     ``__post_init__`` with a ``DeprecationWarning``.
+    ``dsv4`` selects miles' DeepSeek-V4 sparse-attention path.
     """
 
     cp_partition_mode: Literal["zigzag", "contiguous"] = "zigzag"
@@ -1347,6 +1352,12 @@ class TransformerConfig(ModelParallelConfig):
 
     moe_router_qb_num_bins: int = 1000
     """Number of persistent uniform histogram bins per expert for global-batch QB."""
+
+    freeze_e_score_correction_bias: bool = False
+    """Freeze expert score correction bias during training (DSv4 RL)."""
+
+    moe_router_freeze_gate: bool = False
+    """Freeze MoE router gate weights during training (DSv4 RL)."""
 
     moe_router_force_load_balancing: bool = False
     """[Experimental] Force load balancing with random logits for MoE router, supports naive topk 
@@ -3427,6 +3438,8 @@ class TransformerConfig(ModelParallelConfig):
                     "DSA indexer loss is not supported with kpool selection; set "
                     "dsa_indexer_loss_coeff=0 or dsa_indexer_kpool=1."
                 )
+        elif self.experimental_attention_variant == "dsv4":
+            assert self.multi_latent_attention, "dsv4 requires multi_latent_attention."
         elif self.experimental_attention_variant == "dsv4_hybrid":
             if self.dsa_indexer_precision not in ("bf16", "mxfp8"):
                 raise ValueError(
@@ -5520,12 +5533,15 @@ class TransformerConfig(ModelParallelConfig):
             if not 1 <= self.moe_router_topk <= self.num_moe_experts:
                 raise ValueError("Hash MoE requires 1 <= moe_router_topk <= num_moe_experts.")
             if self.pipeline_model_parallel_size > 1 and not self.is_hybrid_model:
-                assert self.pipeline_model_parallel_layout is not None, (
-                    "pipeline_model_parallel_layout must be set when using hash MoE "
-                    "layers with pipeline parallelism (PP > 1)."
-                )
-                embedding_stage = self.pipeline_model_parallel_layout.layout[0][0]
-                n_decoders_with_embedding = embedding_stage.count(LayerType.decoder)
+                # hash layers read input_ids, which only the embedding stage has, so all live there;
+                # the stage size may come from a layout, uneven first/last, or the even split
+                if self.pipeline_model_parallel_layout is not None:
+                    embedding_stage = self.pipeline_model_parallel_layout.layout[0][0]
+                    n_decoders_with_embedding = embedding_stage.count(LayerType.decoder)
+                else:
+                    from megatron.core.transformer.transformer_block import get_num_layers_to_build
+
+                    n_decoders_with_embedding = get_num_layers_to_build(self, vp_stage=0, pp_rank=0)
                 assert self.moe_num_hash_layers <= n_decoders_with_embedding, (
                     "All hash MoE layers must currently share the virtual pipeline stage "
                     "that owns the embedding. The embedding stage has "

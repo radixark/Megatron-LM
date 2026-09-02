@@ -509,8 +509,13 @@ def core_transformer_config_from_args(args, config_class=None):
     kw_args['pipeline_dtype'] = args.params_dtype
     kw_args['batch_p2p_comm'] = not args.overlap_p2p_comm
     kw_args['num_moe_experts'] = args.num_experts
+    # tid2eid is sized from the unpadded vocab (TP-independent); only miles passes --vocab-size
     if kw_args.get('hash_moe_vocab_size') is None:
-        kw_args['hash_moe_vocab_size'] = _resolve_hash_moe_vocab_from_args(args)
+        kw_args['hash_moe_vocab_size'] = (
+            args.vocab_size
+            if getattr(args, 'vocab_size', None)
+            else _resolve_hash_moe_vocab_from_args(args)
+        )
     kw_args['rotary_interleaved'] = args.rotary_interleaved
     kw_args['num_layers_in_first_pipeline_stage'] = args.decoder_first_pipeline_num_layers
     kw_args['num_layers_in_last_pipeline_stage'] = args.decoder_last_pipeline_num_layers
