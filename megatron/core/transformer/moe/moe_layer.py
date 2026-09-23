@@ -428,6 +428,12 @@ class MoELayer(TEPartialCaptureMoEMixin, BaseMoELayer):
                 # `_tp_group` only to encode the owning TP replica coordinate in checkpoints.
                 self.fc1_latent_proj._tp_group = pg_collection.tp
                 self.fc2_latent_proj._tp_group = pg_collection.tp
+            if self.config.moe_latent_use_norm:
+                self.routed_expert_norm = TENorm(
+                    config=self.config,
+                    hidden_size=self.config.moe_latent_size,
+                    eps=self.config.layernorm_epsilon,
+                )
 
         # Megakernel backends replace native dispatch, expert compute, and combine,
         # so only construct a token dispatcher for the native MoE path.
@@ -886,6 +892,8 @@ class MoELayer(TEPartialCaptureMoEMixin, BaseMoELayer):
         if self.config.moe_latent_size:
             if self.config.moe_use_norm_before_up_proj:
                 output = apply_module(self.fc2_norm)(output)
+            if self.config.moe_latent_use_norm:
+                output = self.routed_expert_norm(output)
             output, _ = self.fc2_latent_proj(output)
 
         if shared_expert_output is not None:

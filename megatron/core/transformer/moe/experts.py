@@ -1395,7 +1395,13 @@ class TEGroupedMLP(MegatronModule):
                 )
             else:
                 tanh_clamp_scale = self.config.activation_func_tanh_clamp_scale
-                if self.config.gated_linear_unit:
+                if self.config.gated_activation_func is not None:
+                    if with_glu_interleaving:
+                        intermediate_parallel = self._remove_glu_interleaving(
+                            intermediate_parallel, self.config.moe_mlp_glu_interleave_size
+                        )
+                    intermediate_parallel = self.config.gated_activation_func(intermediate_parallel)
+                elif self.config.gated_linear_unit:
                     if with_glu_interleaving:
                         intermediate_parallel = self._remove_glu_interleaving(
                             intermediate_parallel, self.config.moe_mlp_glu_interleave_size

@@ -366,7 +366,9 @@ class MLP(MegatronModule):
             if bias_parallel is not None:
                 intermediate_parallel = intermediate_parallel + bias_parallel
             tanh_clamp_scale = self.config.activation_func_tanh_clamp_scale
-            if self.config.gated_linear_unit:
+            if self.config.gated_activation_func is not None:
+                intermediate_parallel = self.config.gated_activation_func(intermediate_parallel)
+            elif self.config.gated_linear_unit:
                 if self.config.activation_func is situlu:
                     intermediate_parallel = situlu(
                         intermediate_parallel,
