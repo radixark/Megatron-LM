@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Optional, Tuple
 from torch import Tensor
 
 from megatron.core.transformer.enums import AttnBackend, AttnMaskType
+from megatron.core.transformer.experimental_attention_variant.dsa_topk import uses_external_topk
 from megatron.core.utils import _UNFUSED_DSA_KERNEL_BACKENDS, filter_kwargs_for_callable
 
 if TYPE_CHECKING:
@@ -158,8 +159,13 @@ def run_fused_qk_topk(
     backend kwargs. CP-independent layout facts are offered as optional,
     signature-filtered kwargs.
     """
+    external_topk = uses_external_topk(config)
+    if external_topk and (_get_dsa_kernel_backend(config) != "cudnn" or not use_relu):
+        raise ValueError("Explicit fused DSA top-k requires cuDNN and ReLU scoring.")
     fn = _resolve_fused_hook(config, "run_fused_qk_topk")
     if fn is None:
+        if external_topk:
+            raise RuntimeError("The cuDNN backend does not provide explicit DSA top-k scoring.")
         return None
     legacy_local_varlen, legacy_single_sequence = _legacy_packed_cp_flags(
         cp_size=cp_size,
@@ -188,8 +194,15 @@ def run_fused_qk_topk(
             packed_thd_causal_identity_layout=use_local_indexer_varlen,
             packed_thd_single_sequence=single_packed_thd_sequence,
         ),
+        **({"topk_config": config} if external_topk else {}),
     )
     if result is None:
+        if external_topk:
+            raise RuntimeError(
+                "Explicit fused DSA top-k does not support this indexer layout. "
+                "Select dsa_kernel_backend='none' or attention_backend='unfused' "
+                "for reference scoring."
+            )
         _log_declined_hook(config, "run_fused_qk_topk", "backend returned None")
     return result
 
@@ -225,6 +238,11 @@ def run_fused_qk_topk_with_loss(
     Packed-layout backend kwargs are CP-only; CP-independent facts use optional,
     signature-filtered kwargs.
     """
+    if uses_external_topk(config):
+        raise ValueError(
+            "Explicit fused DSA top-k does not support indexer auxiliary loss; "
+            "select an unfused backend for reference indexer training."
+        )
     fn = _resolve_fused_hook(config, "run_fused_qk_topk_with_loss")
     if fn is None:
         return None
@@ -334,6 +352,10 @@ def run_fused_dsa_attention(
     Packed-layout backend kwargs are CP-only; CP-independent facts use optional,
     signature-filtered kwargs.
     """
+    external_topk = uses_external_topk(config)
+    if external_topk and (_get_dsa_kernel_backend(config) != "cudnn" or loss_coeff > 0):
+        # cuDNN accepts an external selector on its optimized no-auxiliary-loss path.
+        return None
     fn = _resolve_fused_hook(config, "run_fused_dsa_attention")
     if fn is None:
         return None

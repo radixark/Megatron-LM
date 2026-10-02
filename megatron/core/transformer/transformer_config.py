@@ -579,6 +579,18 @@ class TransformerConfig(ModelParallelConfig):
     kernels" has no meaning there. ``tilelang`` and ``cudnn`` are rejected rather than silently
     downgraded; see ``__post_init__``."""
 
+    dsa_indexer_topk_backend: Optional[Literal["torch", "flashinfer"]] = None
+    """Select ordinary-DSA top-k independently from its score/attention kernels.
+    None preserves the kernel backend's selection. Explicit fused selection
+    requires modern cuDNN scoring and no auxiliary loss; unsupported layouts fail.
+    Select kernel backend 'none' or attention backend 'unfused' for reference scoring."""
+
+    dsa_indexer_topk_deterministic: bool = False
+    """Pass deterministic=True to FlashInfer top_k when selected explicitly."""
+
+    dsa_indexer_topk_tie_break: int = 0
+    """FlashInfer tie policy: 0 leaves it unset, 1 prefers small indices, 2 large indices."""
+
     dsa_indexer_rope_interleaved: bool = False
     """Whether DSA indexer RoPE should use MLA-style interleaving."""
 
@@ -2927,6 +2939,44 @@ class TransformerConfig(ModelParallelConfig):
             raise ValueError(
                 "mtp_normalize_loss_by_main_tokens=True requires calculate_per_token_loss=True."
             )
+
+        if self.dsa_indexer_topk_backend not in (None, "torch", "flashinfer"):
+            raise ValueError("dsa_indexer_topk_backend must be None, 'torch', or 'flashinfer'.")
+        if (
+            self.dsa_indexer_topk_backend is not None
+            and self.experimental_attention_variant != "dsa"
+        ):
+            raise ValueError(
+                "Explicit DSA top-k selection requires experimental_attention_variant='dsa'."
+            )
+        if self.dsa_indexer_topk_tie_break not in (0, 1, 2):
+            raise ValueError(
+                "dsa_indexer_topk_tie_break must be 0 (unset), 1 (small), or 2 (large)."
+            )
+        if (
+            self.dsa_indexer_topk_deterministic or self.dsa_indexer_topk_tie_break != 0
+        ) and self.dsa_indexer_topk_backend != "flashinfer":
+            raise ValueError(
+                "DSA top-k deterministic/tie-break options require the flashinfer backend."
+            )
+
+        if (
+            self.dsa_indexer_topk_backend is not None
+            and self.dsa_kernel_backend != "none"
+            and self.attention_backend not in (AttnBackend.unfused, "unfused")
+        ):
+            if self.dsa_kernel_backend != "cudnn" or not self.dsa_indexer_scoring_relu:
+                raise ValueError(
+                    "Explicit fused DSA top-k requires dsa_kernel_backend='cudnn' and "
+                    "dsa_indexer_scoring_relu=True. Select dsa_kernel_backend='none' or "
+                    "attention_backend='unfused' for reference scoring."
+                )
+            if (self.dsa_indexer_loss_coeff or 0.0) > 0:
+                raise ValueError(
+                    "Explicit fused DSA top-k does not support indexer auxiliary loss. "
+                    "Select dsa_kernel_backend='none' or attention_backend='unfused' "
+                    "for reference indexer training."
+                )
 
         # When fp32 residual connections are enabled, pipeline parallel communication must
         # use fp32 to match the dtype of the residual stream between pipeline stages.
