@@ -2803,7 +2803,7 @@ def process_mtp_loss(
             normalization_tokens = num_tokens
         safe_normalization_tokens = normalization_tokens.clamp(min=1)
 
-        if is_training:
+        if is_training and torch.is_grad_enabled():
             correct = None
             total = None
             if mtp_logits is not None and MTPLossLoggingHelper.should_collect_acceptance():
