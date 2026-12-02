@@ -72,6 +72,11 @@ class HybridDeviceOptimizer(torch.optim.Optimizer):
         self.offload_fraction = offload_fraction
         self.cpu_optimizer_cls = cpu_optimizer_cls
         self.gpu_optimizer_cls = gpu_optimizer_cls
+        self.omit_exp_avg = cpu_optimizer_cls is torch.optim.AdamW and all(
+            group.get("betas", (0.9, 0.999))[0] == 0.0 for group in self.param_groups
+        )
+        if self.omit_exp_avg and offload_fraction != 1.0:
+            raise ValueError("beta1=0 CPU Adam supports only full optimizer offload")
         self.pin_cpu_grads = pin_cpu_grads
         self.pin_cpu_params = pin_cpu_params
         self.overlap_cpu_optimizer_d2h_h2d = overlap_cpu_optimizer_d2h_h2d
@@ -103,6 +108,7 @@ class HybridDeviceOptimizer(torch.optim.Optimizer):
                 grad = getattr(gpu_param, "decoupled_grad", gpu_param.grad)
                 if grad is None:
                     param.requires_grad = False
+                    param.grad = None
                     continue
 
                 param.requires_grad = False
@@ -110,8 +116,7 @@ class HybridDeviceOptimizer(torch.optim.Optimizer):
                     self.cpu_copy_map_grad[param] = torch.empty(
                         param.shape, dtype=param.dtype, pin_memory=self.pin_cpu_grads, device="cpu"
                     )
-                    param.grad = self.cpu_copy_map_grad[param]
-
+                param.grad = self.cpu_copy_map_grad[param]
                 self.cpu_copy_map_grad[param].data.copy_(grad, non_blocking=True)
             self._cpu_optimizer_map_data_event[optimizer] = self._d2h_stream.record_event()
 
@@ -164,6 +169,9 @@ class HybridDeviceOptimizer(torch.optim.Optimizer):
             3. Step the sub-optimizers.
             4. Sync the sub-optimizers state to HDO.
         """
+        # Import at runtime because MegatronOptimizer also imports HDO.
+        from ..optimizer import _step_with_adam_beta1_zero
+
         # Sync param_groups to sub-optimizers before each step to make sure
         # the lr, wd, etc. are up-to-date.
         self._sync_hdo_param_groups_to_sub_optimizers()
@@ -180,7 +188,7 @@ class HybridDeviceOptimizer(torch.optim.Optimizer):
             d2h_event = self._cpu_optimizer_map_data_event.pop(cpu_optimizer, None)
             if d2h_event is not None:
                 d2h_event.synchronize()
-            cpu_optimizer.step(closure)
+            _step_with_adam_beta1_zero(cpu_optimizer, closure)
 
         # Sync state and param_groups to HDO after each step.
         # NOTE: It is possible for the optimizer to change the properties
@@ -216,6 +224,10 @@ class HybridDeviceOptimizer(torch.optim.Optimizer):
             )
         elif len(self.cpu_param_groups) > 0:
             self.cpu_optimizers = [self.cpu_optimizer_cls(self.cpu_param_groups)]
+
+        if self.omit_exp_avg:
+            for optimizer in self.cpu_optimizers:
+                optimizer.omit_exp_avg = True
 
         if len(self.gpu_param_groups) > 0:
             self.gpu_optimizer = self.gpu_optimizer_cls(self.gpu_param_groups)
@@ -380,8 +392,10 @@ class HybridDeviceOptimizer(torch.optim.Optimizer):
             return
         for param, v in self.state.items():
             # Native FP32 params do not need a separate master parameter and are
-            # intentionally absent from param_to_fp32_param.
-            fp32_param = self.param_to_fp32_param.get(param)
+            # absent from param_to_fp32_param, but still have an offloaded copy.
+            fp32_param = self.param_to_fp32_param.get(
+                param, self.gpu_params_map_cpu_copy.get(param)
+            )
             if fp32_param is not None:
                 fp32_param.data.copy_(v["master_param"])
 
@@ -415,6 +429,9 @@ class HybridDeviceOptimizer(torch.optim.Optimizer):
             Returns:
                 dict: The modified state dictionary with `float32` parameters.
             """
+            from ..optimizer import _strip_adam_beta1_zero_state
+
+            state_dict = _strip_adam_beta1_zero_state(self, state_dict)
             if not self.param_update_in_fp32:
                 return state_dict
 
