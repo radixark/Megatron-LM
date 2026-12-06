@@ -240,6 +240,7 @@ def create_ckpt_load_args(create_args):
         ("123", 0, "iter_0000000"),
         ("release", 7, "iter_0000007"),
         (None, 7, "iter_0000007"),
+        ("not a step", 7, "iter_0000007"),
         ("123", None, "iter_0000123"),
         ("release", None, "release"),
     ],
@@ -252,7 +253,9 @@ def test_checkpoint_path_selection(tmp_path, tracker, ckpt_step, directory):
     assert get_load_checkpoint_path_by_args(args) == str(tmp_path / directory)
 
 
-@pytest.mark.parametrize("tracker, ckpt_step", [("123", 0), ("release", 7), (None, 7)])
+@pytest.mark.parametrize(
+    "tracker, ckpt_step", [("123", 0), ("release", 7), (None, 7), ("not a step", 7)]
+)
 def test_explicit_checkpoint_selection(tmp_path, create_args, tracker, ckpt_step):
     if tracker is not None:
         (tmp_path / "latest_checkpointed_iteration.txt").write_text(tracker)
