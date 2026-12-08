@@ -1447,7 +1447,12 @@ def validate_args(args, defaults={}):
             args.fp16 or args.bf16
         ), 'residual connection in fp32 only supported when using fp16 or bf16.'
 
-    if args.num_experts is not None and args.moe_grouped_gemm and args.transformer_impl != "local":
+    if (
+        args.num_experts is not None
+        and args.moe_grouped_gemm
+        and args.transformer_impl != "local"
+        and torch.cuda.is_available()
+    ):
         dc = torch.cuda.get_device_capability()
         assert dc[0] >= 8, "Unsupported compute capability for GroupedGEMM kernels."
 

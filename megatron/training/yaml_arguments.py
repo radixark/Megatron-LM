@@ -348,6 +348,7 @@ def validate_yaml(args, defaults={}):
         args.language_model.num_moe_experts is not None
         and args.language_model.moe_grouped_gemm
         and args.language_model.transformer_impl != "local"
+        and torch.cuda.is_available()
     ):
         dc = torch.cuda.get_device_capability()
         assert dc[0] >= 8, "Unsupported compute capability for GroupedGEMM kernels."
