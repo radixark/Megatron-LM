@@ -970,6 +970,10 @@ class TransformerConfig(ModelParallelConfig):
     moe_combine_in_fp32: bool = False
     """Apply routing probs and accumulate expert outputs in fp32 with one final round."""
 
+    moe_permute_accumulation_in_fp32: bool = False
+    """Accumulate the unfused unpermute scatter-add and the permute backward in fp32 with one
+    final round, so the sums do not depend on the atomic-add order."""
+
     moe_router_enable_expert_bias: bool = False
     """TopK routing with dynamic per-expert bias in the aux-loss-free load balancing strategy.
     The routing decision is based on the sum of the routing scores and the expert bias.
@@ -1041,6 +1045,13 @@ class TransformerConfig(ModelParallelConfig):
     """When using TE GroupedLinear for MoE experts, store expert biases as a single grouped
     parameter via Transformer Engine's `GroupedTensor`. Requires ``moe_grouped_gemm=True``
     and ``add_bias_linear=True``."""
+
+    moe_expert_fake_quant: Optional[str] = None
+    """Fake-quantize the grouped MoE expert weights for quantization-aware training. "mxfp4" rounds
+    the TE GroupedLinear expert weights in place onto the MXFP4 grid (E2M1 values in 1x32 blocks with
+    E8M0 scales) on the first microbatch of each forward-backward pass, through the Miles adapter
+    ``miles.utils.mxfp4_fake_qat``; the optimizer's fp32 master weights are not rounded. None disables
+    it."""
 
     moe_aux_loss_coeff: Union[float, List[float]] = 0.0
     """Scaling coefficient for the aux loss. A starting value of 1e-2 is recommended.
@@ -2248,6 +2259,11 @@ class TransformerConfig(ModelParallelConfig):
                     "moe_ffn_hidden_size is set but num_moe_experts is None. "
                     "Please set num_moe_experts or remove moe_ffn_hidden_size."
                 )
+
+        if self.moe_expert_fake_quant not in (None, "mxfp4"):
+            raise ValueError(
+                f"moe_expert_fake_quant must be None or 'mxfp4', got {self.moe_expert_fake_quant!r}."
+            )
 
         if self.moe_single_grouped_weight or self.moe_single_grouped_bias:
             if not self.moe_grouped_gemm:
@@ -3727,6 +3743,15 @@ class TransformerConfig(ModelParallelConfig):
             assert (
                 self.moe_router_dtype == 'fp32'
             ), "moe_combine_in_fp32 needs --moe-router-dtype fp32 (probs reach combine un-rounded)"
+        if self.moe_permute_accumulation_in_fp32:
+            assert not self.moe_permute_fusion, (
+                "moe_permute_accumulation_in_fp32 applies to the unfused permute; "
+                "disable --moe-permute-fusion"
+            )
+            assert self.moe_token_dispatcher_type != "flex" or self.moe_flex_dispatcher_backend in (
+                "deepep",
+                "deepepv2",
+            ), "moe_permute_accumulation_in_fp32: hybridep and ncclep permute in their own kernels"
 
         if self.moe_permute_fusion:
             from megatron.core.transformer.moe.moe_utils import (
