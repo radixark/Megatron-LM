@@ -412,6 +412,88 @@ def test_dsa_indexer_loss_scale_defaults_from_variant_without_mutating_config():
     )
 
 
+class _SingleStageP2P:
+    """A P2P communicator for one pipeline stage: nothing is sent or received."""
+
+    def __init__(self, config):
+        self.config = config
+        self.pp_group = SimpleNamespace(size=lambda: 1, rank=lambda: 0)
+        self.virtual_pipeline_model_parallel_size = config.virtual_pipeline_model_parallel_size
+        self.is_pp_first_stage = True
+        self.is_pp_last_stage = True
+        self.total_stages = 1
+        self.current_stage = 0
+
+    def recv_forward(self, *args, **kwargs):
+        return None
+
+    recv_backward = send_forward_recv_backward = send_backward_recv_forward = recv_forward
+    send_forward_recv_forward = send_backward_recv_backward = recv_forward
+    send_forward = send_backward = recv_forward
+
+    def send_forward_backward_recv_forward_backward(self, *args, **kwargs):
+        return None, None
+
+
+@pytest.mark.parametrize(
+    "forward_backward_func",
+    [
+        schedule.forward_backward_no_pipelining,
+        schedule.forward_backward_pipelining_without_interleaving,
+        schedule.forward_backward_pipelining_with_interleaving,
+    ],
+)
+def test_per_token_loss_count_is_not_truncated_to_int32(monkeypatch, forward_backward_func):
+    """Three microbatches of 2**30 loss tokens reach finalize_model_grads as 3 * 2**30."""
+    torch_zeros = torch.zeros
+
+    def cpu_zeros(*args, **kwargs):
+        if kwargs.get("device") == "cuda":
+            kwargs["device"] = "cpu"
+        return torch_zeros(*args, **kwargs)
+
+    monkeypatch.setattr(schedule.torch, "zeros", cpu_zeros)
+
+    finalized_num_tokens = []
+
+    def finalize_model_grads(model, num_tokens, **kwargs):
+        finalized_num_tokens.append(num_tokens.item())
+
+    config = ModelParallelConfig(
+        variable_seq_lengths=True,
+        virtual_pipeline_model_parallel_size=1,
+        finalize_model_grads_func=finalize_model_grads,
+    )
+    config.calculate_per_token_loss = True
+    config.hidden_size = 4
+    model = torch.nn.Linear(4, 1)
+    model.config = config
+    model.model_type = 'unit-test'
+    model.set_input_tensor = lambda input_tensor: None
+    tokens_per_microbatch = 2**30
+
+    def forward_step_func(data_iterator, model):
+        def loss_func(output_tensor):
+            return output_tensor, torch.tensor(tokens_per_microbatch, dtype=torch.int), {}
+
+        return model(torch.ones(1, 4)).sum(), loss_func
+
+    pg_collection = ProcessGroupCollection()
+    pg_collection.tp = pg_collection.cp = SimpleNamespace(size=lambda: 1)
+    forward_backward_func(
+        forward_step_func=forward_step_func,
+        data_iterator=[None],
+        model=[model],
+        num_microbatches=3,
+        seq_length=1,
+        micro_batch_size=1,
+        p2p_communicator=_SingleStageP2P(config),
+        pg_collection=pg_collection,
+    )
+
+    assert finalized_num_tokens == [3 * tokens_per_microbatch]
+
+
 @pytest.mark.internal
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 @pytest.mark.parametrize(
