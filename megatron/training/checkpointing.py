@@ -255,7 +255,8 @@ def get_load_checkpoint_path_by_args(args, load_arg="load"):
     load_dir = getattr(args, load_arg)
     iteration, release = -1, False
     tracker_filename = 'because load directory is not defined'
-    if load_dir is not None:
+    # An explicit step does not read the latest tracker: a damaged one ends the process.
+    if load_dir is not None and getattr(args, "ckpt_step", None) is None:
         tracker_filename = get_checkpoint_tracker_filename(load_dir)
         if isfile(tracker_filename):
             iteration, release = read_metadata(tracker_filename)
@@ -1673,7 +1674,8 @@ def _load_base_checkpoint(
     )
     iteration, release = -1, False
     tracker_filename = 'because load directory is not defined'
-    if load_dir is not None:
+    # An explicit step does not read the latest tracker: a damaged one ends the process.
+    if load_dir is not None and getattr(args, "ckpt_step", None) is None:
         tracker_filename = get_checkpoint_tracker_filename(load_dir)
         if isfile(tracker_filename):
             iteration, release = read_metadata(tracker_filename)

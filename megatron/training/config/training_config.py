@@ -495,7 +495,8 @@ class CheckpointConfig:
     """Directory containing a pretrained model checkpoint for finetuning."""
 
     ckpt_step: int | None = None
-    """Checkpoint step to load model from."""
+    """Checkpoint step to load model from. When set, the latest checkpoint tracker
+    (latest_checkpointed_iteration.txt) is not read."""
 
     use_checkpoint_args: bool = False
     """Override model-related command-line arguments with arguments from checkpoint"""
