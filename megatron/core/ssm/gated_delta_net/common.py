@@ -36,8 +36,13 @@ from megatron.core.transformer.utils import (
 )
 
 try:
-    from fla.modules.convolution import causal_conv1d
-    from fla.modules.l2norm import l2norm
+    try:
+        from fla.modules.causal_conv1d import causal_conv1d
+        from fla.modules.norm.l2norm import l2norm
+    except ModuleNotFoundError:
+        # fla < 0.6
+        from fla.modules.convolution import causal_conv1d
+        from fla.modules.l2norm import l2norm
     from fla.ops.cp import build_cp_context
     from fla.ops.gated_delta_rule import chunk_gated_delta_rule
 
