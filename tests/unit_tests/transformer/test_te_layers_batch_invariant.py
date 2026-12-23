@@ -581,6 +581,57 @@ def test_te_rmsnorm_parity():
     Utils.destroy_model_parallel()
 
 
+@pytest.mark.parametrize("zero_centered_gamma", [False, True], ids=["gamma", "zero_centered_gamma"])
+def test_batch_invariant_rmsnorm_fn_matches_fp32_reference(zero_centered_gamma):
+    """Check BatchInvariantRMSNormFn against fp32 torch, and that reruns are bit-exact.
+
+    Ported from NVIDIA/Megatron-LM#6859 (tests/unit_tests/determinism/kernels/
+    test_inference_kernels.py, which miles-main does not have).
+
+    The weight is random on purpose. At ``weight == 1`` the input gradient with the weight
+    factor applied twice equals the correct one, and under zero-centred gamma a forward that
+    forgets the ``+ 1`` returns exactly zero at ``weight == 0``, so either default init hides
+    one of the two defects this function has had (test_te_rmsnorm_parity uses the default).
+    """
+    from megatron.core.transformer.custom_layers.batch_invariant_kernels import (
+        BatchInvariantRMSNormFn,
+    )
+
+    torch.manual_seed(1234)
+    rows, hidden, eps = 4096, 2048, 1e-5
+    x = torch.randn(rows, hidden, device="cuda", dtype=torch.bfloat16)
+    weight = torch.randn(hidden, device="cuda", dtype=torch.bfloat16)
+    grad_output = torch.randn(rows, hidden, device="cuda", dtype=torch.bfloat16)
+
+    def run():
+        x_bik = x.clone().requires_grad_(True)
+        w_bik = weight.clone().requires_grad_(True)
+        out = BatchInvariantRMSNormFn.apply(x_bik, w_bik, eps, zero_centered_gamma)
+        out.backward(grad_output)
+        return out.detach(), x_bik.grad, w_bik.grad
+
+    first = run()
+    for _ in range(2):
+        for name, a, b in zip(("out", "x.grad", "weight.grad"), first, run()):
+            assert torch.equal(a, b), f"{name} differs between identical runs"
+
+    # fp32 reference, the same arithmetic TE's RMSNorm defines. Its gradients come from
+    # autograd, so a dropped ``+ 1`` in forward or a duplicated weight factor in the input
+    # gradient each show up as a mismatch here.
+    x_ref = x.float().requires_grad_(True)
+    w_ref = weight.float().requires_grad_(True)
+    w_eff = w_ref + 1.0 if zero_centered_gamma else w_ref
+    out_ref = x_ref * torch.rsqrt((x_ref * x_ref).mean(dim=-1, keepdim=True) + eps) * w_eff
+    out_ref.backward(grad_output.float())
+
+    # The function computes in fp32 and rounds once to the input dtype, so compare after the
+    # same rounding of the reference; the only remaining difference is reduction order.
+    out_bik, dx_bik, dw_bik = first
+    torch.testing.assert_close(out_bik, out_ref.to(out_bik.dtype))
+    torch.testing.assert_close(dx_bik, x_ref.grad.to(dx_bik.dtype))
+    torch.testing.assert_close(dw_bik, w_ref.grad.to(dw_bik.dtype))
+
+
 def test_te_layernorm_linear_parity():
     """Test that batch-invariant and regular fused LayerNorm+Linear produce same results."""
     torch.backends.cuda.matmul.allow_tf32 = False
